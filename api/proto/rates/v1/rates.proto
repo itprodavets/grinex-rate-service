@@ -1,0 +1,65 @@
+syntax = "proto3";
+
+package rates.v1;
+
+option go_package = "github.com/itprodavets/grinex-rate-service/gen/go/rates/v1;ratesv1";
+
+import "google/protobuf/timestamp.proto";
+
+// RatesService returns USDT order book snapshots from the Grinex exchange
+// with a configurable list of aggregations computed on the server side.
+service RatesService {
+  // GetRates fetches the current order book for the configured market,
+  // applies the requested aggregations to both ask and bid sides,
+  // persists the snapshot and returns the aggregated results to the caller.
+  rpc GetRates(GetRatesRequest) returns (GetRatesResponse);
+}
+
+message GetRatesRequest {
+  // Optional market override (e.g. "usdta7a5"). If empty, the server default is used.
+  string market = 1;
+
+  // One or more aggregations to compute on both ask and bid levels.
+  // At least one aggregation must be supplied.
+  repeated AggregationSpec aggregations = 2;
+}
+
+// AggregationSpec selects a single aggregation algorithm.
+// The oneof is open for future extensions (median, VWAP, etc.).
+message AggregationSpec {
+  oneof kind {
+    TopN top_n = 1;
+    AvgNM avg_nm = 2;
+  }
+}
+
+// TopN picks the price at the Nth position (1-based) of the sorted side.
+// Asks are sorted ascending by price, bids descending, so position=1
+// always yields the best available price on that side.
+message TopN {
+  uint32 position = 1;
+}
+
+// AvgNM computes the arithmetic mean of prices in the inclusive range [from; to] (1-based).
+message AvgNM {
+  uint32 from = 1;
+  uint32 to = 2;
+}
+
+message GetRatesResponse {
+  // Server wall-clock time at the moment of fetching the snapshot.
+  google.protobuf.Timestamp fetched_at = 1;
+  // Timestamp reported by the exchange in the snapshot payload, if available.
+  google.protobuf.Timestamp source_ts = 2;
+  // Market identifier the snapshot was fetched for.
+  string market = 3;
+  // Aggregation results in the same order as in the request.
+  repeated AggregationResult results = 4;
+}
+
+message AggregationResult {
+  AggregationSpec spec = 1;
+  // Prices are serialised as decimal strings to preserve precision across languages.
+  string ask = 2;
+  string bid = 3;
+}
