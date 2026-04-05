@@ -17,3 +17,16 @@ type depthLevel struct {
 	Volume string `json:"volume"`
 	Amount string `json:"amount"`
 }
+
+// marketInfo mirrors a single entry from /api/v1/markets.
+// We consume only `symbol`; the rest (fees, precision) is kept here for
+// documentation and future use — e.g. rounding aggregated prices to the
+// market's native precision, or exposing fees via the gRPC API.
+type marketInfo struct {
+	Symbol          string `json:"symbol"`
+	Name            string `json:"name"`
+	AskUnit         string `json:"ask_unit"`
+	BidUnit         string `json:"bid_unit"`
+	PricePrecision  int    `json:"price_precision"`
+	VolumePrecision int    `json:"volume_precision"`
+}

@@ -116,6 +116,29 @@ func (c *Client) FetchDepth(ctx context.Context, market string) (domain.Snapshot
 	}, nil
 }
 
+// ListMarkets returns the set of market symbols supported by Grinex
+// (e.g. "usdta7a5", "a7a5rub"). The public /api/v1/markets endpoint is
+// used on startup to validate the configured market — cheaper than
+// discovering a typo on the first user request.
+func (c *Client) ListMarkets(ctx context.Context) ([]string, error) {
+	var payload []marketInfo
+	resp, err := c.http.R().
+		SetContext(ctx).
+		SetResult(&payload).
+		Get("/api/v1/markets")
+	if err != nil {
+		return nil, fmt.Errorf("grinex markets request: %w", err)
+	}
+	if resp.IsError() {
+		return nil, fmt.Errorf("grinex markets: status %d body %s", resp.StatusCode(), string(resp.Body()))
+	}
+	out := make([]string, 0, len(payload))
+	for _, m := range payload {
+		out = append(out, m.Symbol)
+	}
+	return out, nil
+}
+
 func parseLevels(raw []depthLevel) ([]domain.Level, error) {
 	out := make([]domain.Level, 0, len(raw))
 	for i, l := range raw {

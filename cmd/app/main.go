@@ -89,6 +89,34 @@ func run() error {
 		BaseURL: cfg.Grinex.BaseURL,
 		Timeout: cfg.Grinex.Timeout,
 	})
+
+	// Fail-fast: check the configured default market exists on Grinex.
+	// Grinex lists only a handful of pairs and they rarely change, so a typo
+	// in GRINEX_MARKET would otherwise surface on the first user request —
+	// catching it at startup keeps the error close to the cause.
+	//
+	// Network failure here is a warning, not a fatal: we don't want a flaky
+	// external API to block the service from starting.
+	validateCtx, validateCancel := context.WithTimeout(rootCtx, 5*time.Second)
+	markets, mErr := grinexClient.ListMarkets(validateCtx)
+	validateCancel()
+	if mErr != nil {
+		log.Warn("market validation skipped: could not list markets",
+			zap.String("configured_market", cfg.Grinex.Market), zap.Error(mErr))
+	} else {
+		found := false
+		for _, m := range markets {
+			if m == cfg.Grinex.Market {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fmt.Errorf("configured market %q not in Grinex market list %v", cfg.Grinex.Market, markets)
+		}
+		log.Info("market validated", zap.String("market", cfg.Grinex.Market))
+	}
+
 	ratesService := service.New(grinexClient, repo, metrics, service.Options{
 		DefaultMarket:  cfg.Grinex.Market,
 		RequestTimeout: 10 * time.Second,
