@@ -1,45 +1,61 @@
+version: "2"
 run:
-  timeout: 3m
   tests: true
-
 linters:
-  disable-all: true
+  default: none
   enable:
-    - govet
-    - errcheck
-    - staticcheck
-    - ineffassign
-    - unused
-    - gofmt
-    - goimports
-    - revive
-    - gocyclo
-    - misspell
-    - unparam
-    - errorlint
-    - nilerr
     - bodyclose
-    - noctx
+    - errcheck
+    - errorlint
+    - gocyclo
     - gosec
-
-linters-settings:
-  gocyclo:
-    min-complexity: 15
-  revive:
+    - govet
+    - ineffassign
+    - misspell
+    - nilerr
+    - noctx
+    - revive
+    - staticcheck
+    - unparam
+    - unused
+  settings:
+    gocyclo:
+      min-complexity: 15
+    gosec:
+      excludes:
+        - G104
+    revive:
+      rules:
+        - name: exported
+          arguments:
+            - disableStutteringCheck
+  exclusions:
+    generated: lax
+    presets:
+      - comments
+      - common-false-positives
+      - legacy
+      - std-error-handling
     rules:
-      - name: exported
-        arguments:
-          - disableStutteringCheck
-  gosec:
-    excludes:
-      - G104
-
+      - linters:
+          - errcheck
+          - gocyclo
+          - gosec
+        path: _test\.go
+    paths:
+      - third_party$
+      - builtin$
+      - examples$
 issues:
-  exclude-rules:
-    - path: _test\.go
-      linters:
-        - gosec
-        - errcheck
-        - gocyclo
   max-issues-per-linter: 0
   max-same-issues: 0
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  exclusions:
+    generated: lax
+    paths:
+      - third_party$
+      - builtin$
+      - examples$

@@ -13,6 +13,8 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sort"
+	"strings"
 	"syscall"
 	"time"
 
@@ -90,31 +92,8 @@ func run() error {
 		Timeout: cfg.Grinex.Timeout,
 	})
 
-	// Fail-fast: check the configured default market exists on Grinex.
-	// Grinex lists only a handful of pairs and they rarely change, so a typo
-	// in GRINEX_MARKET would otherwise surface on the first user request —
-	// catching it at startup keeps the error close to the cause.
-	//
-	// Network failure here is a warning, not a fatal: we don't want a flaky
-	// external API to block the service from starting.
-	validateCtx, validateCancel := context.WithTimeout(rootCtx, 5*time.Second)
-	markets, mErr := grinexClient.ListMarkets(validateCtx)
-	validateCancel()
-	if mErr != nil {
-		log.Warn("market validation skipped: could not list markets",
-			zap.String("configured_market", cfg.Grinex.Market), zap.Error(mErr))
-	} else {
-		found := false
-		for _, m := range markets {
-			if m == cfg.Grinex.Market {
-				found = true
-				break
-			}
-		}
-		if !found {
-			return fmt.Errorf("configured market %q not in Grinex market list %v", cfg.Grinex.Market, markets)
-		}
-		log.Info("market validated", zap.String("market", cfg.Grinex.Market))
+	if err := validateMarket(rootCtx, grinexClient, cfg.Grinex.Market, log); err != nil {
+		return err
 	}
 
 	ratesService := service.New(grinexClient, repo, metrics, service.Options{
@@ -160,41 +139,11 @@ func run() error {
 	// Start both servers and tie their lifecycle to the root context.
 	g, gCtx := errgroup.WithContext(rootCtx)
 
-	// Background DB health watcher: reflect live DB state in the gRPC health
-	// service so Kubernetes / envoy / sidecars can drop traffic from this
-	// pod when the DB is unavailable, instead of seeing a stale SERVING.
-	g.Go(func() error {
-		ticker := time.NewTicker(5 * time.Second)
-		defer ticker.Stop()
-		var lastOK = true
-		for {
-			select {
-			case <-gCtx.Done():
-				return nil
-			case <-ticker.C:
-				pingCtx, cancel := context.WithTimeout(gCtx, 2*time.Second)
-				err := repo.Ping(pingCtx)
-				cancel()
-				ok := err == nil
-				if ok == lastOK {
-					continue
-				}
-				lastOK = ok
-				if ok {
-					healthSrv.SetServingStatus("", healthpb.HealthCheckResponse_SERVING)
-					healthSrv.SetServingStatus("rates.v1.RatesService", healthpb.HealthCheckResponse_SERVING)
-					log.Info("db healthy again — serving")
-				} else {
-					healthSrv.SetServingStatus("", healthpb.HealthCheckResponse_NOT_SERVING)
-					healthSrv.SetServingStatus("rates.v1.RatesService", healthpb.HealthCheckResponse_NOT_SERVING)
-					log.Warn("db unhealthy — reporting NOT_SERVING", zap.Error(err))
-				}
-			}
-		}
-	})
+	g.Go(func() error { return watchDBHealth(gCtx, repo, healthSrv, log) })
 
 	g.Go(func() error {
-		lis, err := net.Listen("tcp", fmt.Sprintf(":%d", cfg.GRPCPort))
+		var lc net.ListenConfig
+		lis, err := lc.Listen(gCtx, "tcp", fmt.Sprintf(":%d", cfg.GRPCPort))
 		if err != nil {
 			return fmt.Errorf("grpc listen: %w", err)
 		}
@@ -216,31 +165,7 @@ func run() error {
 	// Shutdown goroutine: wait for signal or errgroup failure and tear down.
 	g.Go(func() error {
 		<-gCtx.Done()
-		log.Info("shutdown initiated")
-
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
-		defer cancel()
-
-		// gRPC: try graceful, fall back to hard stop if it takes too long.
-		done := make(chan struct{})
-		go func() {
-			grpcSrv.GracefulStop()
-			close(done)
-		}()
-		select {
-		case <-done:
-			log.Info("grpc server stopped gracefully")
-		case <-shutdownCtx.Done():
-			log.Warn("grpc graceful stop timed out, forcing stop")
-			grpcSrv.Stop()
-		}
-
-		if err := httpSrv.Shutdown(shutdownCtx); err != nil {
-			log.Warn("http shutdown error", zap.Error(err))
-		}
-		if err := tracerShutdown(shutdownCtx); err != nil {
-			log.Warn("tracer shutdown error", zap.Error(err))
-		}
+		shutdown(cfg.ShutdownTimeout, grpcSrv, httpSrv, tracerShutdown, log)
 		return nil
 	})
 
@@ -250,6 +175,97 @@ func run() error {
 	}
 	log.Info("service stopped")
 	return nil
+}
+
+// shutdown tears the service down in order: gRPC (graceful with hard-stop
+// fallback), HTTP, tracer provider. A fresh context.Background is used
+// because gCtx is already cancelled by the time shutdown runs.
+func shutdown(timeout time.Duration, grpcSrv *grpc.Server, httpSrv *http.Server,
+	tracerShutdown func(context.Context) error, log *zap.Logger) {
+	log.Info("shutdown initiated")
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+
+	done := make(chan struct{})
+	go func() {
+		grpcSrv.GracefulStop()
+		close(done)
+	}()
+	select {
+	case <-done:
+		log.Info("grpc server stopped gracefully")
+	case <-ctx.Done():
+		log.Warn("grpc graceful stop timed out, forcing stop")
+		grpcSrv.Stop()
+	}
+
+	if err := httpSrv.Shutdown(ctx); err != nil {
+		log.Warn("http shutdown error", zap.Error(err))
+	}
+	if err := tracerShutdown(ctx); err != nil {
+		log.Warn("tracer shutdown error", zap.Error(err))
+	}
+}
+
+// validateMarket verifies that the configured market exists on Grinex by
+// querying /api/v1/markets once on startup. A missing market is a fatal
+// config error; a network failure only produces a warning so that a flaky
+// third-party API cannot prevent the service from starting.
+func validateMarket(ctx context.Context, c *grinex.Client, market string, log *zap.Logger) error {
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	markets, err := c.ListMarkets(probeCtx)
+	if err != nil {
+		log.Warn("market validation skipped: could not list markets",
+			zap.String("configured_market", market), zap.Error(err))
+		return nil
+	}
+	for _, m := range markets {
+		if m == market {
+			log.Info("market validated", zap.String("market", market))
+			return nil
+		}
+	}
+	sort.Strings(markets)
+	return fmt.Errorf("configured market %q is not supported by Grinex; available: %s",
+		market, strings.Join(markets, ", "))
+}
+
+// watchDBHealth reflects live database state in the gRPC health service so
+// Kubernetes, envoy or sidecars can drop traffic when the DB is unavailable
+// instead of seeing a stale SERVING status. The watcher only flips status
+// on actual transitions to keep the log quiet.
+func watchDBHealth(ctx context.Context, repo *repository.RatesRepository, healthSrv *health.Server, log *zap.Logger) error {
+	ticker := time.NewTicker(5 * time.Second)
+	defer ticker.Stop()
+
+	lastOK := true
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+			pingCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			err := repo.Ping(pingCtx)
+			cancel()
+
+			ok := err == nil
+			if ok == lastOK {
+				continue
+			}
+			lastOK = ok
+			if ok {
+				healthSrv.SetServingStatus("", healthpb.HealthCheckResponse_SERVING)
+				healthSrv.SetServingStatus("rates.v1.RatesService", healthpb.HealthCheckResponse_SERVING)
+				log.Info("db healthy again — serving")
+			} else {
+				healthSrv.SetServingStatus("", healthpb.HealthCheckResponse_NOT_SERVING)
+				healthSrv.SetServingStatus("rates.v1.RatesService", healthpb.HealthCheckResponse_NOT_SERVING)
+				log.Warn("db unhealthy — reporting NOT_SERVING", zap.Error(err))
+			}
+		}
+	}
 }
 
 func applyMigrations(dsn string, log *zap.Logger) error {
