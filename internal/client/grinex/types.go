@@ -7,9 +7,9 @@ package grinex
 // `amount` (price * volume) is returned by Grinex but not consumed by us;
 // we keep it in the struct for completeness and to make the mapping explicit.
 type depthResponse struct {
-	Timestamp int64         `json:"timestamp"`
-	Asks      []depthLevel  `json:"asks"`
-	Bids      []depthLevel  `json:"bids"`
+	Timestamp int64        `json:"timestamp"`
+	Asks      []depthLevel `json:"asks"`
+	Bids      []depthLevel `json:"bids"`
 }
 
 type depthLevel struct {

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/shopspring/decimal"
 
@@ -89,12 +90,16 @@ func (r *RatesRepository) Ping(ctx context.Context) error {
 	return r.pool.Ping(ctx)
 }
 
-// decimalToNumeric converts decimal.Decimal to a string form that pgx
-// understands as NUMERIC (pgx accepts strings for numeric columns).
-// Passing the decimal as a string preserves arbitrary precision and avoids
-// float64 intermediaries.
-func decimalToNumeric(d decimal.Decimal) string {
-	return d.String()
+// decimalToNumeric converts shopspring/decimal to pgtype.Numeric so pgx
+// can encode it directly in PostgreSQL binary format — no string round-trip,
+// no loss of precision. `Int` is the unscaled value, `Exp` is the base-10
+// exponent (shopspring exposes both via Coefficient()/Exponent()).
+func decimalToNumeric(d decimal.Decimal) pgtype.Numeric {
+	return pgtype.Numeric{
+		Int:   d.Coefficient(),
+		Exp:   d.Exponent(),
+		Valid: true,
+	}
 }
 
 type levelDTO struct {
@@ -137,4 +142,3 @@ func marshalAggregates(aggs []domain.AggregationResult) ([]byte, error) {
 	}
 	return json.Marshal(out)
 }
-

@@ -27,16 +27,34 @@ type Storage interface {
 
 // RatesService is the orchestrator of the GetRates use case.
 type RatesService struct {
-	fetcher       Fetcher
-	storage       Storage
-	metrics       *observability.Metrics
-	defaultMarket string
+	fetcher        Fetcher
+	storage        Storage
+	metrics        *observability.Metrics
+	defaultMarket  string
+	requestTimeout time.Duration
+}
+
+// Options configures RatesService. Zero-value fields fall back to sane defaults.
+type Options struct {
+	DefaultMarket  string
+	RequestTimeout time.Duration // hard upper bound per GetRates call; 0 = no override
 }
 
 // New constructs a RatesService. defaultMarket is used when the caller
-// does not provide one in the request.
-func New(f Fetcher, s Storage, m *observability.Metrics, defaultMarket string) *RatesService {
-	return &RatesService{fetcher: f, storage: s, metrics: m, defaultMarket: defaultMarket}
+// does not provide one in the request. requestTimeout caps the total
+// fetch+aggregate+save duration — if the incoming ctx has no deadline
+// (e.g. a naive client) we still bound the work the server performs.
+func New(f Fetcher, s Storage, m *observability.Metrics, opts Options) *RatesService {
+	if opts.RequestTimeout <= 0 {
+		opts.RequestTimeout = 10 * time.Second
+	}
+	return &RatesService{
+		fetcher:        f,
+		storage:        s,
+		metrics:        m,
+		defaultMarket:  opts.DefaultMarket,
+		requestTimeout: opts.RequestTimeout,
+	}
 }
 
 // GetRatesInput carries the inbound request data in transport-agnostic form.
@@ -60,6 +78,12 @@ func (s *RatesService) GetRates(ctx context.Context, in GetRatesInput) (GetRates
 	if len(in.Aggregations) == 0 {
 		return GetRatesOutput{}, domain.ErrNoAggregations
 	}
+
+	// Apply a hard ceiling on per-request work. If the caller already set a
+	// tighter deadline, `WithTimeout` honours whichever is shorter.
+	ctx, cancel := context.WithTimeout(ctx, s.requestTimeout)
+	defer cancel()
+
 	market := in.Market
 	if market == "" {
 		market = s.defaultMarket

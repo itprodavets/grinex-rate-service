@@ -5,6 +5,7 @@ package grpc
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"go.uber.org/zap"
 	"google.golang.org/grpc/codes"
@@ -58,18 +59,19 @@ func (h *Handler) GetRates(ctx context.Context, req *ratesv1.GetRatesRequest) (*
 }
 
 // fromProtoAggregations translates wire-format aggregation specs into the
-// internal domain representation with validation.
+// internal domain representation with validation. Errors include the index
+// of the offending spec so the caller can fix exactly the broken element.
 func fromProtoAggregations(specs []*ratesv1.AggregationSpec) ([]domain.Aggregation, error) {
 	out := make([]domain.Aggregation, 0, len(specs))
 	for i, s := range specs {
 		if s == nil {
-			return nil, errIndexed(i, errors.New("spec is nil"))
+			return nil, fmt.Errorf("aggregation[%d]: spec is nil", i)
 		}
 		switch k := s.GetKind().(type) {
 		case *ratesv1.AggregationSpec_TopN:
 			a := domain.Aggregation{Kind: domain.AggregationTopN, N: k.TopN.GetPosition()}
 			if err := a.Validate(); err != nil {
-				return nil, errIndexed(i, err)
+				return nil, fmt.Errorf("aggregation[%d]: %w", i, err)
 			}
 			out = append(out, a)
 		case *ratesv1.AggregationSpec_AvgNm:
@@ -79,11 +81,11 @@ func fromProtoAggregations(specs []*ratesv1.AggregationSpec) ([]domain.Aggregati
 				M:    k.AvgNm.GetTo(),
 			}
 			if err := a.Validate(); err != nil {
-				return nil, errIndexed(i, err)
+				return nil, fmt.Errorf("aggregation[%d]: %w", i, err)
 			}
 			out = append(out, a)
 		default:
-			return nil, errIndexed(i, errors.New("unknown aggregation kind"))
+			return nil, fmt.Errorf("aggregation[%d]: unknown kind", i)
 		}
 	}
 	return out, nil
@@ -140,13 +142,3 @@ func toGRPCError(err error, log *zap.Logger) error {
 		return status.Error(codes.Internal, "internal error")
 	}
 }
-
-type indexedErr struct {
-	index int
-	err   error
-}
-
-func (e *indexedErr) Error() string { return e.err.Error() }
-func (e *indexedErr) Unwrap() error { return e.err }
-
-func errIndexed(i int, err error) error { return &indexedErr{index: i, err: err} }

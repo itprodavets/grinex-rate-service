@@ -89,11 +89,19 @@ func run() error {
 		BaseURL: cfg.Grinex.BaseURL,
 		Timeout: cfg.Grinex.Timeout,
 	})
-	ratesService := service.New(grinexClient, repo, metrics, cfg.Grinex.Market)
+	ratesService := service.New(grinexClient, repo, metrics, service.Options{
+		DefaultMarket:  cfg.Grinex.Market,
+		RequestTimeout: 10 * time.Second,
+	})
 
-	// gRPC server with otel interceptor and health service.
+	// gRPC server with chained interceptors: OTel tracing (via StatsHandler),
+	// Prometheus metrics and structured request logs.
 	grpcSrv := grpc.NewServer(
 		grpc.StatsHandler(otelgrpc.NewServerHandler()),
+		grpc.ChainUnaryInterceptor(
+			grpctransport.LoggingInterceptor(log),
+			grpctransport.MetricsInterceptor(metrics),
+		),
 	)
 	ratesv1.RegisterRatesServiceServer(grpcSrv, grpctransport.NewHandler(ratesService, log))
 
@@ -123,6 +131,39 @@ func run() error {
 
 	// Start both servers and tie their lifecycle to the root context.
 	g, gCtx := errgroup.WithContext(rootCtx)
+
+	// Background DB health watcher: reflect live DB state in the gRPC health
+	// service so Kubernetes / envoy / sidecars can drop traffic from this
+	// pod when the DB is unavailable, instead of seeing a stale SERVING.
+	g.Go(func() error {
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		var lastOK = true
+		for {
+			select {
+			case <-gCtx.Done():
+				return nil
+			case <-ticker.C:
+				pingCtx, cancel := context.WithTimeout(gCtx, 2*time.Second)
+				err := repo.Ping(pingCtx)
+				cancel()
+				ok := err == nil
+				if ok == lastOK {
+					continue
+				}
+				lastOK = ok
+				if ok {
+					healthSrv.SetServingStatus("", healthpb.HealthCheckResponse_SERVING)
+					healthSrv.SetServingStatus("rates.v1.RatesService", healthpb.HealthCheckResponse_SERVING)
+					log.Info("db healthy again — serving")
+				} else {
+					healthSrv.SetServingStatus("", healthpb.HealthCheckResponse_NOT_SERVING)
+					healthSrv.SetServingStatus("rates.v1.RatesService", healthpb.HealthCheckResponse_NOT_SERVING)
+					log.Warn("db unhealthy — reporting NOT_SERVING", zap.Error(err))
+				}
+			}
+		}
+	})
 
 	g.Go(func() error {
 		lis, err := net.Listen("tcp", fmt.Sprintf(":%d", cfg.GRPCPort))

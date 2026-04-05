@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/shopspring/decimal"
 
@@ -52,7 +53,7 @@ func TestRatesService_GetRates_Happy(t *testing.T) {
 		Bids:   levels("99", "98", "97"),
 	}}
 	storage := &fakeStorage{}
-	svc := New(fetcher, storage, nil, "usdta7a5")
+	svc := New(fetcher, storage, nil, Options{DefaultMarket: "usdta7a5"})
 
 	out, err := svc.GetRates(context.Background(), GetRatesInput{
 		Aggregations: []domain.Aggregation{
@@ -83,7 +84,7 @@ func TestRatesService_GetRates_MarketOverride(t *testing.T) {
 		seenMarket = m
 		return domain.Snapshot{Market: m, Asks: levels("1"), Bids: levels("1")}, nil
 	}}
-	svc := New(fetcher, &fakeStorage{}, nil, "default")
+	svc := New(fetcher, &fakeStorage{}, nil, Options{DefaultMarket: "default"})
 
 	_, err := svc.GetRates(context.Background(), GetRatesInput{
 		Market:       "custom",
@@ -108,7 +109,7 @@ func TestRatesService_GetRates_MarketOverride(t *testing.T) {
 }
 
 func TestRatesService_GetRates_NoAggregations(t *testing.T) {
-	svc := New(&fakeFetcher{}, &fakeStorage{}, nil, "x")
+	svc := New(&fakeFetcher{}, &fakeStorage{}, nil, Options{DefaultMarket: "x"})
 	_, err := svc.GetRates(context.Background(), GetRatesInput{})
 	if !errors.Is(err, domain.ErrNoAggregations) {
 		t.Fatalf("err = %v, want ErrNoAggregations", err)
@@ -117,7 +118,7 @@ func TestRatesService_GetRates_NoAggregations(t *testing.T) {
 
 func TestRatesService_GetRates_FetchError(t *testing.T) {
 	wantErr := errors.New("network broke")
-	svc := New(&fakeFetcher{err: wantErr}, &fakeStorage{}, nil, "x")
+	svc := New(&fakeFetcher{err: wantErr}, &fakeStorage{}, nil, Options{DefaultMarket: "x"})
 	_, err := svc.GetRates(context.Background(), GetRatesInput{
 		Aggregations: []domain.Aggregation{{Kind: domain.AggregationTopN, N: 1}},
 	})
@@ -133,7 +134,7 @@ func TestRatesService_GetRates_AggregationError_NoSave(t *testing.T) {
 		Bids:   levels("99"),
 	}}
 	storage := &fakeStorage{}
-	svc := New(fetcher, storage, nil, "x")
+	svc := New(fetcher, storage, nil, Options{DefaultMarket: "x"})
 
 	// position beyond available levels
 	_, err := svc.GetRates(context.Background(), GetRatesInput{
@@ -153,4 +154,26 @@ type fakeFetcherFunc struct {
 
 func (f *fakeFetcherFunc) FetchDepth(ctx context.Context, m string) (domain.Snapshot, error) {
 	return f.fn(ctx, m)
+}
+
+func TestRatesService_GetRates_RequestTimeout(t *testing.T) {
+	// Fetcher that sleeps longer than the service-level timeout.
+	slow := &fakeFetcherFunc{fn: func(ctx context.Context, _ string) (domain.Snapshot, error) {
+		select {
+		case <-time.After(200 * time.Millisecond):
+			return domain.Snapshot{Asks: levels("1"), Bids: levels("1")}, nil
+		case <-ctx.Done():
+			return domain.Snapshot{}, ctx.Err()
+		}
+	}}
+	svc := New(slow, &fakeStorage{}, nil, Options{
+		DefaultMarket:  "x",
+		RequestTimeout: 20 * time.Millisecond,
+	})
+	_, err := svc.GetRates(context.Background(), GetRatesInput{
+		Aggregations: []domain.Aggregation{{Kind: domain.AggregationTopN, N: 1}},
+	})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want DeadlineExceeded", err)
+	}
 }
