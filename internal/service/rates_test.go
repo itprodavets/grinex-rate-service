@@ -1,0 +1,156 @@
+package service
+
+import (
+	"context"
+	"errors"
+	"testing"
+
+	"github.com/shopspring/decimal"
+
+	"github.com/itprodavets/grinex-rate-service/internal/domain"
+)
+
+type fakeFetcher struct {
+	snap domain.Snapshot
+	err  error
+}
+
+func (f *fakeFetcher) FetchDepth(context.Context, string) (domain.Snapshot, error) {
+	return f.snap, f.err
+}
+
+type fakeStorage struct {
+	saved  int
+	lastID int64
+	err    error
+}
+
+func (s *fakeStorage) SaveSnapshot(_ context.Context, _ domain.Snapshot, _ []domain.AggregationResult) (int64, error) {
+	if s.err != nil {
+		return 0, s.err
+	}
+	s.saved++
+	s.lastID++
+	return s.lastID, nil
+}
+
+func levels(prices ...string) []domain.Level {
+	out := make([]domain.Level, 0, len(prices))
+	for _, p := range prices {
+		out = append(out, domain.Level{
+			Price:  decimal.RequireFromString(p),
+			Volume: decimal.NewFromInt(1),
+		})
+	}
+	return out
+}
+
+func TestRatesService_GetRates_Happy(t *testing.T) {
+	fetcher := &fakeFetcher{snap: domain.Snapshot{
+		Market: "usdta7a5",
+		Asks:   levels("100", "101", "102"),
+		Bids:   levels("99", "98", "97"),
+	}}
+	storage := &fakeStorage{}
+	svc := New(fetcher, storage, nil, "usdta7a5")
+
+	out, err := svc.GetRates(context.Background(), GetRatesInput{
+		Aggregations: []domain.Aggregation{
+			{Kind: domain.AggregationTopN, N: 1},
+			{Kind: domain.AggregationAvgNM, N: 1, M: 3},
+		},
+	})
+	if err != nil {
+		t.Fatalf("GetRates: %v", err)
+	}
+	if len(out.Results) != 2 {
+		t.Fatalf("results = %d, want 2", len(out.Results))
+	}
+	if out.Results[0].Ask.String() != "100" {
+		t.Errorf("top1 ask = %s", out.Results[0].Ask)
+	}
+	if out.Results[1].Ask.String() != "101" {
+		t.Errorf("avg ask = %s", out.Results[1].Ask)
+	}
+	if storage.saved != 1 {
+		t.Errorf("saved = %d, want 1", storage.saved)
+	}
+}
+
+func TestRatesService_GetRates_MarketOverride(t *testing.T) {
+	var seenMarket string
+	fetcher := &fakeFetcherFunc{fn: func(_ context.Context, m string) (domain.Snapshot, error) {
+		seenMarket = m
+		return domain.Snapshot{Market: m, Asks: levels("1"), Bids: levels("1")}, nil
+	}}
+	svc := New(fetcher, &fakeStorage{}, nil, "default")
+
+	_, err := svc.GetRates(context.Background(), GetRatesInput{
+		Market:       "custom",
+		Aggregations: []domain.Aggregation{{Kind: domain.AggregationTopN, N: 1}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seenMarket != "custom" {
+		t.Errorf("market = %s, want custom", seenMarket)
+	}
+
+	_, err = svc.GetRates(context.Background(), GetRatesInput{
+		Aggregations: []domain.Aggregation{{Kind: domain.AggregationTopN, N: 1}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seenMarket != "default" {
+		t.Errorf("market = %s, want default (fallback)", seenMarket)
+	}
+}
+
+func TestRatesService_GetRates_NoAggregations(t *testing.T) {
+	svc := New(&fakeFetcher{}, &fakeStorage{}, nil, "x")
+	_, err := svc.GetRates(context.Background(), GetRatesInput{})
+	if !errors.Is(err, domain.ErrNoAggregations) {
+		t.Fatalf("err = %v, want ErrNoAggregations", err)
+	}
+}
+
+func TestRatesService_GetRates_FetchError(t *testing.T) {
+	wantErr := errors.New("network broke")
+	svc := New(&fakeFetcher{err: wantErr}, &fakeStorage{}, nil, "x")
+	_, err := svc.GetRates(context.Background(), GetRatesInput{
+		Aggregations: []domain.Aggregation{{Kind: domain.AggregationTopN, N: 1}},
+	})
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("err = %v, want network broke", err)
+	}
+}
+
+func TestRatesService_GetRates_AggregationError_NoSave(t *testing.T) {
+	fetcher := &fakeFetcher{snap: domain.Snapshot{
+		Market: "x",
+		Asks:   levels("100"),
+		Bids:   levels("99"),
+	}}
+	storage := &fakeStorage{}
+	svc := New(fetcher, storage, nil, "x")
+
+	// position beyond available levels
+	_, err := svc.GetRates(context.Background(), GetRatesInput{
+		Aggregations: []domain.Aggregation{{Kind: domain.AggregationTopN, N: 5}},
+	})
+	if !errors.Is(err, domain.ErrNotEnoughLevels) {
+		t.Fatalf("err = %v, want ErrNotEnoughLevels", err)
+	}
+	if storage.saved != 0 {
+		t.Errorf("expected no save on aggregation failure, saved = %d", storage.saved)
+	}
+}
+
+type fakeFetcherFunc struct {
+	fn func(context.Context, string) (domain.Snapshot, error)
+}
+
+func (f *fakeFetcherFunc) FetchDepth(ctx context.Context, m string) (domain.Snapshot, error) {
+	return f.fn(ctx, m)
+}
