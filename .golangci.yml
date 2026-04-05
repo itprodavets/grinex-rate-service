@@ -1,0 +1,45 @@
+run:
+  timeout: 3m
+  tests: true
+
+linters:
+  disable-all: true
+  enable:
+    - govet
+    - errcheck
+    - staticcheck
+    - ineffassign
+    - unused
+    - gofmt
+    - goimports
+    - revive
+    - gocyclo
+    - misspell
+    - unparam
+    - errorlint
+    - nilerr
+    - bodyclose
+    - noctx
+    - gosec
+
+linters-settings:
+  gocyclo:
+    min-complexity: 15
+  revive:
+    rules:
+      - name: exported
+        arguments:
+          - disableStutteringCheck
+  gosec:
+    excludes:
+      - G104
+
+issues:
+  exclude-rules:
+    - path: _test\.go
+      linters:
+        - gosec
+        - errcheck
+        - gocyclo
+  max-issues-per-linter: 0
+  max-same-issues: 0
