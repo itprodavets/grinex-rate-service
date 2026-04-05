@@ -1,0 +1,44 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: grinex-postgres
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+      POSTGRES_DB: rates
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d rates"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  app:
+    build: .
+    image: grinex-rate-service:latest
+    container_name: grinex-rate-service
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USER: app
+      DB_PASSWORD: app
+      DB_NAME: rates
+      DB_SSLMODE: disable
+      GRPC_PORT: 50051
+      HTTP_PORT: 8080
+      GRINEX_BASE_URL: https://grinex.io
+      GRINEX_MARKET: usdta7a5
+      LOG_LEVEL: info
+      LOG_ENCODING: json
+    ports:
+      - "50051:50051"
+      - "8080:8080"
+
+volumes:
+  pgdata:
