@@ -1,8 +1,5 @@
-// Package domain contains transport-agnostic types describing an order book
-// snapshot and the aggregations applied on top of it.
-//
-// Prices and volumes are modeled with shopspring/decimal to avoid binary
-// floating-point rounding errors — something that consistently bites money code.
+// Package domain contains transport-agnostic types for order book snapshots
+// and aggregations. Prices use shopspring/decimal to avoid float rounding.
 package domain
 
 import (
@@ -12,7 +9,6 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-// Side identifies which side of the order book a level belongs to.
 type Side string
 
 const (
@@ -20,15 +16,13 @@ const (
 	SideBid Side = "bid"
 )
 
-// Level is a single order book entry: price and available volume.
 type Level struct {
 	Price  decimal.Decimal
 	Volume decimal.Decimal
 }
 
-// Snapshot is a full order book snapshot at a point in time.
-// Asks MUST be sorted ascending by price, bids descending — invariant enforced
-// by the Grinex client, so consumers can rely on `[0]` being the best level.
+// Snapshot is a full order book at a point in time.
+// Asks are sorted ascending, bids descending (enforced by the client).
 type Snapshot struct {
 	Market    string
 	FetchedAt time.Time
@@ -37,7 +31,6 @@ type Snapshot struct {
 	Bids      []Level
 }
 
-// AggregationKind enumerates supported aggregation algorithms.
 type AggregationKind int
 
 const (
@@ -45,23 +38,18 @@ const (
 	AggregationAvgNM
 )
 
-// Aggregation is a request to compute one aggregation over ask/bid sides.
 type Aggregation struct {
 	Kind AggregationKind
-	// N is used by TopN (position) and AvgNM (range start).
-	N uint32
-	// M is used by AvgNM only (range end, inclusive).
-	M uint32
+	N    uint32 // TopN: position, AvgNM: range start
+	M    uint32 // AvgNM: range end (inclusive)
 }
 
-// AggregationResult carries the computed ask/bid values for a single spec.
 type AggregationResult struct {
 	Spec Aggregation
 	Ask  decimal.Decimal
 	Bid  decimal.Decimal
 }
 
-// Sentinel errors exposed by aggregation/domain logic.
 var (
 	ErrNoAggregations   = errors.New("at least one aggregation must be requested")
 	ErrInvalidRange     = errors.New("aggregation range is invalid: require 1 <= from <= to")
@@ -71,9 +59,7 @@ var (
 	ErrEmptySnapshot    = errors.New("order book snapshot is empty")
 )
 
-// Validate returns an error if the aggregation specification is malformed.
-// It does NOT check whether the target snapshot has enough levels — that is
-// the responsibility of Apply, which has access to the snapshot.
+// Validate checks the spec itself; doesn't check snapshot size.
 func (a Aggregation) Validate() error {
 	switch a.Kind {
 	case AggregationTopN:

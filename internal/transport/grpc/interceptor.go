@@ -11,9 +11,6 @@ import (
 	"github.com/itprodavets/grinex-rate-service/internal/observability"
 )
 
-// MetricsInterceptor records per-call metrics: every RPC ends up as a counter
-// increment labelled by gRPC status code. The interceptor is registered once
-// in main() and covers every method on the server without per-handler changes.
 func MetricsInterceptor(m *observability.Metrics) grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		resp, err := handler(ctx, req)
@@ -23,18 +20,20 @@ func MetricsInterceptor(m *observability.Metrics) grpc.UnaryServerInterceptor {
 	}
 }
 
-// LoggingInterceptor logs every unary call with its method, duration and
-// resulting status code. Kept separate from metrics so each concern is a
-// single focused interceptor.
 func LoggingInterceptor(log *zap.Logger) grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		start := time.Now()
 		resp, err := handler(ctx, req)
-		log.Info("grpc call",
+		fields := []zap.Field{
 			zap.String("method", info.FullMethod),
 			zap.Duration("duration", time.Since(start)),
 			zap.String("code", status.Code(err).String()),
-		)
+		}
+		if err != nil {
+			log.Warn("grpc call", fields...)
+		} else {
+			log.Info("grpc call", fields...)
+		}
 		return resp, err
 	}
 }

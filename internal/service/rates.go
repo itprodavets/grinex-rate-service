@@ -1,8 +1,3 @@
-// Package service is the thin orchestration layer between the gRPC transport
-// and external dependencies (Grinex HTTP + PostgreSQL).
-//
-// All cross-cutting concerns (timing, metrics, error wrapping) live here so
-// neither the handler nor the repository has to know about observability.
 package service
 
 import (
@@ -10,40 +5,38 @@ import (
 	"fmt"
 	"time"
 
+	"golang.org/x/sync/singleflight"
+
 	"github.com/itprodavets/grinex-rate-service/internal/domain"
 	"github.com/itprodavets/grinex-rate-service/internal/observability"
 )
 
 // Fetcher pulls an order book snapshot from an upstream source.
-// Defined as an interface so the service is unit-testable with a fake.
 type Fetcher interface {
 	FetchDepth(ctx context.Context, market string) (domain.Snapshot, error)
 }
 
-// Storage persists a snapshot together with the aggregations returned to the caller.
+// Storage persists a snapshot together with computed aggregations.
 type Storage interface {
 	SaveSnapshot(ctx context.Context, snap domain.Snapshot, aggs []domain.AggregationResult) (int64, error)
 }
 
-// RatesService is the orchestrator of the GetRates use case.
+// RatesService orchestrates GetRates: fetch → aggregate → persist.
+// Concurrent calls for the same market share a single HTTP fetch via singleflight.
 type RatesService struct {
 	fetcher        Fetcher
 	storage        Storage
 	metrics        *observability.Metrics
 	defaultMarket  string
 	requestTimeout time.Duration
+	fetchGroup     singleflight.Group
 }
 
-// Options configures RatesService. Zero-value fields fall back to sane defaults.
 type Options struct {
 	DefaultMarket  string
-	RequestTimeout time.Duration // hard upper bound per GetRates call; 0 = no override
+	RequestTimeout time.Duration
 }
 
-// New constructs a RatesService. defaultMarket is used when the caller
-// does not provide one in the request. requestTimeout caps the total
-// fetch+aggregate+save duration — if the incoming ctx has no deadline
-// (e.g. a naive client) we still bound the work the server performs.
 func New(f Fetcher, s Storage, m *observability.Metrics, opts Options) *RatesService {
 	if opts.RequestTimeout <= 0 {
 		opts.RequestTimeout = 10 * time.Second
@@ -57,30 +50,24 @@ func New(f Fetcher, s Storage, m *observability.Metrics, opts Options) *RatesSer
 	}
 }
 
-// GetRatesInput carries the inbound request data in transport-agnostic form.
 type GetRatesInput struct {
 	Market       string
 	Aggregations []domain.Aggregation
 }
 
-// GetRatesOutput is the computed result returned to the transport layer.
 type GetRatesOutput struct {
 	Snapshot domain.Snapshot
 	Results  []domain.AggregationResult
 }
 
-// GetRates is the main use case: fetch → aggregate → persist → return.
-//
-// Persistence happens AFTER aggregation with the original ctx: if the
-// upstream fetch fails, we never touch the DB; if aggregation fails on
-// invalid input, we also don't touch the DB (nothing useful to save).
+// GetRates fetches the order book, computes requested aggregations, persists
+// the snapshot and returns results. DB write only happens after successful
+// aggregation — no garbage rows on invalid input.
 func (s *RatesService) GetRates(ctx context.Context, in GetRatesInput) (GetRatesOutput, error) {
 	if len(in.Aggregations) == 0 {
 		return GetRatesOutput{}, domain.ErrNoAggregations
 	}
 
-	// Apply a hard ceiling on per-request work. If the caller already set a
-	// tighter deadline, `WithTimeout` honours whichever is shorter.
 	ctx, cancel := context.WithTimeout(ctx, s.requestTimeout)
 	defer cancel()
 
@@ -89,10 +76,18 @@ func (s *RatesService) GetRates(ctx context.Context, in GetRatesInput) (GetRates
 		market = s.defaultMarket
 	}
 
-	snap, err := s.fetchInstrumented(ctx, market)
+	// Deduplicate concurrent fetches for the same market.
+	// Use a detached context so that one caller's cancellation
+	// doesn't abort the shared flight for everyone else.
+	v, err, _ := s.fetchGroup.Do(market, func() (any, error) {
+		fetchCtx, fetchCancel := context.WithTimeout(context.Background(), s.requestTimeout)
+		defer fetchCancel()
+		return s.fetchInstrumented(fetchCtx, market)
+	})
 	if err != nil {
 		return GetRatesOutput{}, fmt.Errorf("fetch depth: %w", err)
 	}
+	snap := v.(domain.Snapshot)
 
 	results := make([]domain.AggregationResult, 0, len(in.Aggregations))
 	for _, agg := range in.Aggregations {

@@ -1,8 +1,3 @@
-// Package repository holds PostgreSQL data-access code built on top of pgx/v5.
-//
-// We use pgx directly without any ORM: the query surface is tiny (a single
-// INSERT) and pgx gives us native NUMERIC/JSONB support, a lightweight pool
-// and clean integration with OpenTelemetry via otelpgx.
 package repository
 
 import (
@@ -17,22 +12,16 @@ import (
 	"github.com/itprodavets/grinex-rate-service/internal/domain"
 )
 
-// RatesRepository persists order book snapshots and their computed aggregations.
 type RatesRepository struct {
 	pool *pgxpool.Pool
 }
 
-// NewRatesRepository wires the repository to a pgx connection pool.
 func NewRatesRepository(pool *pgxpool.Pool) *RatesRepository {
 	return &RatesRepository{pool: pool}
 }
 
-// SaveSnapshot inserts a snapshot with denormalised top1 prices (for fast
-// "current rate" queries) and JSONB payloads with the full order book and
-// the aggregation results actually returned to the caller.
-//
-// The whole order book is stored for auditability: if we discover a bug in
-// aggregation code later we can recompute values from historical snapshots.
+// SaveSnapshot inserts a snapshot with denormalised top1 prices and the full
+// order book in JSONB (for audit / recomputation).
 func (r *RatesRepository) SaveSnapshot(
 	ctx context.Context,
 	snap domain.Snapshot,
@@ -85,21 +74,14 @@ func (r *RatesRepository) SaveSnapshot(
 	return id, nil
 }
 
-// Ping verifies connectivity — used by healthcheck.
 func (r *RatesRepository) Ping(ctx context.Context) error {
 	return r.pool.Ping(ctx)
 }
 
-// decimalToNumeric converts shopspring/decimal to pgtype.Numeric so pgx
-// can encode it directly in PostgreSQL binary format — no string round-trip,
-// no loss of precision. `Int` is the unscaled value, `Exp` is the base-10
-// exponent (shopspring exposes both via Coefficient()/Exponent()).
 func decimalToNumeric(d decimal.Decimal) pgtype.Numeric {
-	return pgtype.Numeric{
-		Int:   d.Coefficient(),
-		Exp:   d.Exponent(),
-		Valid: true,
-	}
+	var n pgtype.Numeric
+	_ = n.Scan(d.String())
+	return n
 }
 
 type levelDTO struct {

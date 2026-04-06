@@ -1,7 +1,3 @@
-// Command app is the service entrypoint.
-//
-// Responsibilities are limited to wiring dependencies and orchestrating the
-// lifecycle (startup, graceful shutdown). Business logic lives elsewhere.
 package main
 
 import (
@@ -19,7 +15,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	_ "github.com/jackc/pgx/v5/stdlib" // required by goose to open *sql.DB via pgx driver
+	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
@@ -42,7 +38,6 @@ import (
 
 func main() {
 	if err := run(); err != nil {
-		// fmt is used because the logger may not yet exist at this point.
 		fmt.Fprintf(os.Stderr, "fatal: %v\n", err)
 		os.Exit(1)
 	}
@@ -63,15 +58,11 @@ func run() error {
 	rootCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	// Tracing — noop if no OTLP endpoint configured.
 	tracerShutdown, err := observability.NewTracer(rootCtx, cfg.OTLPEndpoint)
 	if err != nil {
 		return fmt.Errorf("init tracer: %w", err)
 	}
 
-	// Apply migrations before the DB pool is even opened.
-	// A separate *sql.DB is used here because goose requires database/sql;
-	// after migrations we close it and switch to the pgxpool for hot path.
 	if err := applyMigrations(cfg.DB.DSN(), log); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
@@ -101,8 +92,6 @@ func run() error {
 		RequestTimeout: 10 * time.Second,
 	})
 
-	// gRPC server with chained interceptors: OTel tracing (via StatsHandler),
-	// Prometheus metrics and structured request logs.
 	grpcSrv := grpc.NewServer(
 		grpc.StatsHandler(otelgrpc.NewServerHandler()),
 		grpc.ChainUnaryInterceptor(
@@ -118,7 +107,6 @@ func run() error {
 	healthpb.RegisterHealthServer(grpcSrv, healthSrv)
 	reflection.Register(grpcSrv)
 
-	// HTTP server for /metrics and /health.
 	mux := http.NewServeMux()
 	mux.Handle("/metrics", promhttp.HandlerFor(metrics.Registry, promhttp.HandlerOpts{}))
 	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
@@ -136,7 +124,6 @@ func run() error {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 
-	// Start both servers and tie their lifecycle to the root context.
 	g, gCtx := errgroup.WithContext(rootCtx)
 
 	g.Go(func() error { return watchDBHealth(gCtx, repo, healthSrv, log) })
@@ -162,7 +149,6 @@ func run() error {
 		return nil
 	})
 
-	// Shutdown goroutine: wait for signal or errgroup failure and tear down.
 	g.Go(func() error {
 		<-gCtx.Done()
 		shutdown(cfg.ShutdownTimeout, grpcSrv, httpSrv, tracerShutdown, log)
@@ -177,9 +163,6 @@ func run() error {
 	return nil
 }
 
-// shutdown tears the service down in order: gRPC (graceful with hard-stop
-// fallback), HTTP, tracer provider. A fresh context.Background is used
-// because gCtx is already cancelled by the time shutdown runs.
 func shutdown(timeout time.Duration, grpcSrv *grpc.Server, httpSrv *http.Server,
 	tracerShutdown func(context.Context) error, log *zap.Logger) {
 	log.Info("shutdown initiated")
@@ -207,10 +190,8 @@ func shutdown(timeout time.Duration, grpcSrv *grpc.Server, httpSrv *http.Server,
 	}
 }
 
-// validateMarket verifies that the configured market exists on Grinex by
-// querying /api/v1/markets once on startup. A missing market is a fatal
-// config error; a network failure only produces a warning so that a flaky
-// third-party API cannot prevent the service from starting.
+// validateMarket checks the configured market exists on Grinex.
+// Network failure is a warning (non-fatal), invalid market is fatal.
 func validateMarket(ctx context.Context, c *grinex.Client, market string, log *zap.Logger) error {
 	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -232,11 +213,13 @@ func validateMarket(ctx context.Context, c *grinex.Client, market string, log *z
 		market, strings.Join(markets, ", "))
 }
 
-// watchDBHealth reflects live database state in the gRPC health service so
-// Kubernetes, envoy or sidecars can drop traffic when the DB is unavailable
-// instead of seeing a stale SERVING status. The watcher only flips status
-// on actual transitions to keep the log quiet.
-func watchDBHealth(ctx context.Context, repo *repository.RatesRepository, healthSrv *health.Server, log *zap.Logger) error {
+// watchDBHealth updates gRPC health status based on DB connectivity.
+// Only logs on state transitions to keep output quiet.
+type pinger interface {
+	Ping(ctx context.Context) error
+}
+
+func watchDBHealth(ctx context.Context, repo pinger, healthSrv *health.Server, log *zap.Logger) error {
 	ticker := time.NewTicker(5 * time.Second)
 	defer ticker.Stop()
 
@@ -262,7 +245,7 @@ func watchDBHealth(ctx context.Context, repo *repository.RatesRepository, health
 			} else {
 				healthSrv.SetServingStatus("", healthpb.HealthCheckResponse_NOT_SERVING)
 				healthSrv.SetServingStatus("rates.v1.RatesService", healthpb.HealthCheckResponse_NOT_SERVING)
-				log.Warn("db unhealthy — reporting NOT_SERVING", zap.Error(err))
+				log.Warn("db unhealthy — NOT_SERVING", zap.Error(err))
 			}
 		}
 	}

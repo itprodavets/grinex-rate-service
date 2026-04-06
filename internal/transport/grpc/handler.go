@@ -1,5 +1,3 @@
-// Package grpc maps protobuf messages to the service layer and back.
-// It is the only place where proto types are allowed to appear.
 package grpc
 
 import (
@@ -17,26 +15,20 @@ import (
 	"github.com/itprodavets/grinex-rate-service/internal/service"
 )
 
-// Service is the contract the handler needs from the business layer.
-// Kept as an interface so the handler is trivially unit-testable.
 type Service interface {
 	GetRates(ctx context.Context, in service.GetRatesInput) (service.GetRatesOutput, error)
 }
 
-// Handler implements ratesv1.RatesServiceServer.
 type Handler struct {
 	ratesv1.UnimplementedRatesServiceServer
-
 	svc Service
 	log *zap.Logger
 }
 
-// NewHandler wires the service and logger into a gRPC handler.
 func NewHandler(svc Service, log *zap.Logger) *Handler {
 	return &Handler{svc: svc, log: log}
 }
 
-// GetRates is the only RPC exposed by this service.
 func (h *Handler) GetRates(ctx context.Context, req *ratesv1.GetRatesRequest) (*ratesv1.GetRatesResponse, error) {
 	if req == nil || len(req.GetAggregations()) == 0 {
 		return nil, status.Error(codes.InvalidArgument, "at least one aggregation must be supplied")
@@ -58,9 +50,6 @@ func (h *Handler) GetRates(ctx context.Context, req *ratesv1.GetRatesRequest) (*
 	return toProtoResponse(out), nil
 }
 
-// fromProtoAggregations translates wire-format aggregation specs into the
-// internal domain representation with validation. Errors include the index
-// of the offending spec so the caller can fix exactly the broken element.
 func fromProtoAggregations(specs []*ratesv1.AggregationSpec) ([]domain.Aggregation, error) {
 	out := make([]domain.Aggregation, 0, len(specs))
 	for i, s := range specs {
@@ -125,18 +114,16 @@ func toProtoSpec(a domain.Aggregation) *ratesv1.AggregationSpec {
 	}
 }
 
-// toGRPCError translates domain/service errors into gRPC status codes.
-// InvalidArgument for user-caused issues, Unavailable for upstream failures,
-// Internal as a safe default.
 func toGRPCError(err error, log *zap.Logger) error {
 	switch {
 	case errors.Is(err, domain.ErrNoAggregations),
 		errors.Is(err, domain.ErrInvalidRange),
 		errors.Is(err, domain.ErrInvalidPosition),
-		errors.Is(err, domain.ErrNotEnoughLevels),
-		errors.Is(err, domain.ErrEmptySnapshot),
 		errors.Is(err, domain.ErrUnknownAggregate):
 		return status.Error(codes.InvalidArgument, err.Error())
+	case errors.Is(err, domain.ErrNotEnoughLevels),
+		errors.Is(err, domain.ErrEmptySnapshot):
+		return status.Error(codes.FailedPrecondition, err.Error())
 	default:
 		log.Error("get rates failed", zap.Error(err))
 		return status.Error(codes.Internal, "internal error")

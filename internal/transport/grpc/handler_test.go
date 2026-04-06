@@ -80,15 +80,15 @@ func TestHandler_GetRates_EmptyAggregations_InvalidArgument(t *testing.T) {
 	}
 }
 
-func TestHandler_GetRates_DomainError_InvalidArgument(t *testing.T) {
+func TestHandler_GetRates_NotEnoughLevels_FailedPrecondition(t *testing.T) {
 	h := NewHandler(&stubService{err: domain.ErrNotEnoughLevels}, zap.NewNop())
 	_, err := h.GetRates(context.Background(), &ratesv1.GetRatesRequest{
 		Aggregations: []*ratesv1.AggregationSpec{
 			{Kind: &ratesv1.AggregationSpec_TopN{TopN: &ratesv1.TopN{Position: 100}}},
 		},
 	})
-	if code := status.Code(err); code != codes.InvalidArgument {
-		t.Errorf("code = %v, want InvalidArgument", code)
+	if code := status.Code(err); code != codes.FailedPrecondition {
+		t.Errorf("code = %v, want FailedPrecondition", code)
 	}
 }
 

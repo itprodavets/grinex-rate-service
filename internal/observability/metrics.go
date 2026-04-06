@@ -6,11 +6,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
 
-// Metrics is the set of application-specific Prometheus metrics.
-//
-// We intentionally DO NOT use the global prometheus.DefaultRegisterer in
-// production wiring — keeping the registry explicit makes tests straightforward
-// (each test can create an isolated registry) and avoids global collisions.
+// Metrics holds application-level Prometheus counters and histograms.
+// Uses an isolated registry (not the global default) for clean testing.
 type Metrics struct {
 	Registry *prometheus.Registry
 
@@ -20,8 +17,6 @@ type Metrics struct {
 	GRPCRatesRequests *prometheus.CounterVec
 }
 
-// NewMetrics creates a fresh registry populated with service metrics and
-// the standard Go runtime + process collectors.
 func NewMetrics() *Metrics {
 	reg := prometheus.NewRegistry()
 	reg.MustRegister(
@@ -34,11 +29,11 @@ func NewMetrics() *Metrics {
 		Registry: reg,
 		GrinexRequests: factory.NewCounterVec(prometheus.CounterOpts{
 			Name: "grinex_requests_total",
-			Help: "Number of Grinex API requests performed, labelled by status.",
+			Help: "Grinex API requests by status.",
 		}, []string{"status"}),
 		GrinexDuration: factory.NewHistogramVec(prometheus.HistogramOpts{
 			Name:    "grinex_request_duration_seconds",
-			Help:    "Duration of Grinex API requests.",
+			Help:    "Grinex API request duration.",
 			Buckets: prometheus.DefBuckets,
 		}, []string{"status"}),
 		DBInsertDuration: factory.NewHistogram(prometheus.HistogramOpts{
@@ -48,7 +43,7 @@ func NewMetrics() *Metrics {
 		}),
 		GRPCRatesRequests: factory.NewCounterVec(prometheus.CounterOpts{
 			Name: "grpc_rates_requests_total",
-			Help: "Number of GetRates gRPC calls, labelled by status code.",
+			Help: "GetRates gRPC calls by status code.",
 		}, []string{"code"}),
 	}
 }

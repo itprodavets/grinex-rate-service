@@ -12,16 +12,11 @@ import (
 	semconv "go.opentelemetry.io/otel/semconv/v1.26.0"
 )
 
-// ServiceName is the canonical service identifier used in traces/metrics.
 const ServiceName = "grinex-rate-service"
 
-// ShutdownFunc releases tracer resources at program exit.
 type ShutdownFunc func(context.Context) error
 
-// NewTracer initialises OTLP HTTP tracer provider.
-//
-// If endpoint is empty we return a noop shutdown and skip exporter creation —
-// the service must run identically with and without an OTel collector.
+// NewTracer sets up OTLP HTTP tracing. Noop if endpoint is empty.
 func NewTracer(ctx context.Context, endpoint string) (ShutdownFunc, error) {
 	if endpoint == "" {
 		return func(context.Context) error { return nil }, nil

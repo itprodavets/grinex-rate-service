@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,12 +23,15 @@ func (f *fakeFetcher) FetchDepth(context.Context, string) (domain.Snapshot, erro
 }
 
 type fakeStorage struct {
+	mu     sync.Mutex
 	saved  int
 	lastID int64
 	err    error
 }
 
 func (s *fakeStorage) SaveSnapshot(_ context.Context, _ domain.Snapshot, _ []domain.AggregationResult) (int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.err != nil {
 		return 0, s.err
 	}
@@ -154,6 +159,47 @@ type fakeFetcherFunc struct {
 
 func (f *fakeFetcherFunc) FetchDepth(ctx context.Context, m string) (domain.Snapshot, error) {
 	return f.fn(ctx, m)
+}
+
+func TestRatesService_GetRates_Singleflight(t *testing.T) {
+	var fetchCount atomic.Int32
+	gate := make(chan struct{}) // barrier to synchronise goroutines
+	slow := &fakeFetcherFunc{fn: func(_ context.Context, _ string) (domain.Snapshot, error) {
+		fetchCount.Add(1)
+		time.Sleep(50 * time.Millisecond)
+		return domain.Snapshot{
+			Market: "usdta7a5",
+			Asks:   levels("80"),
+			Bids:   levels("79"),
+		}, nil
+	}}
+	svc := New(slow, &fakeStorage{}, nil, Options{DefaultMarket: "usdta7a5"})
+
+	const concurrency = 10
+	var wg sync.WaitGroup
+	errs := make([]error, concurrency)
+
+	wg.Add(concurrency)
+	for i := range concurrency {
+		go func(idx int) {
+			defer wg.Done()
+			<-gate // wait until all goroutines are ready
+			_, errs[idx] = svc.GetRates(context.Background(), GetRatesInput{
+				Aggregations: []domain.Aggregation{{Kind: domain.AggregationTopN, N: 1}},
+			})
+		}(i)
+	}
+	close(gate) // release all goroutines at once
+	wg.Wait()
+
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("goroutine %d: %v", i, err)
+		}
+	}
+	if n := fetchCount.Load(); n != 1 {
+		t.Errorf("fetch called %d times, want 1 (singleflight should deduplicate)", n)
+	}
 }
 
 func TestRatesService_GetRates_RequestTimeout(t *testing.T) {

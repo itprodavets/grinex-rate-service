@@ -4,12 +4,10 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-// avgPrecision is the number of decimal places kept when dividing in avg
-// aggregations. 8 mirrors the NUMERIC(20, 8) storage column.
+// avgPrecision mirrors NUMERIC(32, 8) storage column.
 const avgPrecision = 8
 
-// Apply computes the aggregation against ask and bid levels of the snapshot.
-// The snapshot is expected to have pre-sorted sides (see Snapshot).
+// Apply computes the aggregation against both sides of the snapshot.
 func (a Aggregation) Apply(s Snapshot) (AggregationResult, error) {
 	if err := a.Validate(); err != nil {
 		return AggregationResult{}, err
@@ -39,7 +37,6 @@ func (a Aggregation) computeSide(levels []Level) (decimal.Decimal, error) {
 	}
 }
 
-// topN returns the price at 1-based position n.
 func topN(levels []Level, n int) (decimal.Decimal, error) {
 	if n < 1 {
 		return decimal.Zero, ErrInvalidPosition
@@ -50,7 +47,7 @@ func topN(levels []Level, n int) (decimal.Decimal, error) {
 	return levels[n-1].Price, nil
 }
 
-// avgNM returns the arithmetic mean of prices in the inclusive 1-based range [from; to].
+// avgNM returns the arithmetic mean of prices in the 1-based range [from; to].
 func avgNM(levels []Level, from, to int) (decimal.Decimal, error) {
 	if from < 1 || to < from {
 		return decimal.Zero, ErrInvalidRange

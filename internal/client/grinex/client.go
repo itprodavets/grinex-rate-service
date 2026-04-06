@@ -1,8 +1,4 @@
 // Package grinex is a thin HTTP client for the Grinex exchange public API.
-//
-// The assignment requires resty, so we use it for real benefits too: built-in
-// retries, timeouts, structured OTel integration and a clean middleware hook
-// for Prometheus metrics. The only public entry point is FetchDepth.
 package grinex
 
 import (
@@ -19,13 +15,11 @@ import (
 	"github.com/itprodavets/grinex-rate-service/internal/domain"
 )
 
-// Client fetches order-book snapshots from Grinex.
 type Client struct {
 	http    *resty.Client
 	baseURL string
 }
 
-// Options configures the Grinex client.
 type Options struct {
 	BaseURL    string
 	Timeout    time.Duration
@@ -33,10 +27,6 @@ type Options struct {
 	RetryWait  time.Duration
 }
 
-// New builds a Client with OTel-instrumented transport.
-//
-// The resty client is wrapped with otelhttp.NewTransport so every outgoing
-// request becomes a span automatically — no need to instrument calls manually.
 func New(opts Options) *Client {
 	if opts.RetryCount == 0 {
 		opts.RetryCount = 2
@@ -60,7 +50,7 @@ func New(opts Options) *Client {
 		SetHeader("Accept", "application/json").
 		SetHeader("User-Agent", "grinex-rate-service/1.0")
 
-	// Retry only on transient failures — 5xx and connection errors.
+	// Retry only on transient failures.
 	r.AddRetryCondition(func(resp *resty.Response, err error) bool {
 		if err != nil {
 			return true
@@ -71,11 +61,8 @@ func New(opts Options) *Client {
 	return &Client{http: r, baseURL: opts.BaseURL}
 }
 
-// FetchDepth retrieves the current order book for market and converts it
-// into a sorted domain.Snapshot (asks ascending, bids descending).
-//
-// We sort defensively on our side rather than trusting exchange ordering —
-// assumptions about third-party API invariants tend to silently break.
+// FetchDepth retrieves the current order book for market.
+// Sorts asks ascending, bids descending on our side — don't trust exchange ordering.
 func (c *Client) FetchDepth(ctx context.Context, market string) (domain.Snapshot, error) {
 	var payload depthResponse
 	resp, err := c.http.R().
@@ -116,10 +103,8 @@ func (c *Client) FetchDepth(ctx context.Context, market string) (domain.Snapshot
 	}, nil
 }
 
-// ListMarkets returns the set of market symbols supported by Grinex
-// (e.g. "usdta7a5", "a7a5rub"). The public /api/v1/markets endpoint is
-// used on startup to validate the configured market — cheaper than
-// discovering a typo on the first user request.
+// ListMarkets returns symbols supported by Grinex.
+// Used on startup to validate the configured market.
 func (c *Client) ListMarkets(ctx context.Context) ([]string, error) {
 	var payload []marketInfo
 	resp, err := c.http.R().

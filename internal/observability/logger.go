@@ -1,5 +1,3 @@
-// Package observability wires logging, tracing and metrics — everything
-// that shouldn't bleed into business logic but has to be configured once.
 package observability
 
 import (
@@ -9,9 +7,7 @@ import (
 	"go.uber.org/zap/zapcore"
 )
 
-// NewLogger builds a production-grade zap logger.
-// Encoding "json" is the default for prod (machine-readable) and "console"
-// for local dev (human-readable). Level is parsed from the usual names.
+// NewLogger builds a zap logger. Encoding: "json" for prod, "console" for dev.
 func NewLogger(level, encoding string) (*zap.Logger, error) {
 	lvl, err := zapcore.ParseLevel(level)
 	if err != nil {
@@ -23,7 +19,7 @@ func NewLogger(level, encoding string) (*zap.Logger, error) {
 	cfg.Encoding = encoding
 	cfg.EncoderConfig.TimeKey = "ts"
 	cfg.EncoderConfig.EncodeTime = zapcore.ISO8601TimeEncoder
-	cfg.DisableStacktrace = true // stacktraces are noisy — enable per-call via zap.Stack
+	cfg.DisableStacktrace = true
 
 	logger, err := cfg.Build()
 	if err != nil {
